@@ -1,0 +1,39 @@
+name: Update Stock Commander Dashboard
+
+on:
+  schedule:
+    # 台灣時間 週一至週五 14:15（UTC 06:15）盤後自動執行全市場市值>=50億掃描
+    - cron: "15 6 * * 1-5"
+  workflow_dispatch: # 可隨時手動點擊立即更新
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate real-time Taiwan stock dashboard (Market Cap >= 5B TWD)
+        env:
+          TZ: Asia/Taipei
+        run: python commander_dashboard.py --out docs/index.html --csv-dir docs/data
+
+      - name: Commit and push updated dashboard
+        env:
+          TZ: Asia/Taipei
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/
+          git diff --staged --quiet || (git commit -m "chore: update dashboard $(date +'%Y-%m-%d %H:%M')" && git push)

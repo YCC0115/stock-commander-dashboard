@@ -1,9 +1,9 @@
 name: Update Stock Commander Dashboard
 
 on:
-  schedule:
-    # 台灣時間 週一至週五 14:15（UTC 06:15）盤後自動執行全市場市值>=50億掃描
-    - cron: "15 6 * * 1-5"
+ schedule:
+  - cron: "15 6 * * 1-5"
+  - cron: "45 6 * * 1-5"
   workflow_dispatch: # 可隨時手動點擊立即更新
 
 permissions:

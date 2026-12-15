@@ -3,6 +3,7 @@ name: Update Stock Commander Dashboard
 on:
   schedule:
     - cron: "15 6 * * 1-5"
+    - cron: "45 6 * * 1-5"
   workflow_dispatch:
 
 permissions:
@@ -12,15 +13,24 @@ jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -r requirements.txt
-      - env:
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate real-time Taiwan stock dashboard (Market Cap >= 5B TWD)
+        env:
           TZ: Asia/Taipei
         run: python commander_dashboard.py --out index.html --csv-dir data
-      - env:
+
+      - name: Commit and push updated dashboard
+        env:
           TZ: Asia/Taipei
         run: |
           git config user.name "github-actions[bot]"

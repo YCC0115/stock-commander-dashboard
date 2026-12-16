@@ -473,6 +473,49 @@ def fetch_market_and_stocks(watchlist: List[Tuple[str, str, str, float]], demo: 
 # ==============================================================================
 # 大盤儀表板與強勢股掃描核心分析
 # ==============================================================================
+def analyze_00981a(demo: bool = False) -> Dict:
+    """專為 00981A (主動統一台股增長) 計算 60 分 K RSI(60) 寬緩衝雙軌策略訊號"""
+    try:
+        if demo:
+            df60 = generate_demo_60m(seed=981, base_price=20.0, n_bars=220)
+            price = float(df60["Close"].iloc[-1])
+            rsi60 = float(calc_rsi(df60["Close"], 60).iloc[-1])
+        else:
+            df60 = fetch_yahoo_chart("00981A.TW", range_str="60d", interval="60m")
+            price = float(df60["Close"].iloc[-1])
+            rsi60 = float(calc_rsi(df60["Close"], 60).iloc[-1])
+    except Exception:
+        return {
+            "available": False, "price": 0.0, "rsi60": 50.0, "pct_pos": 50.0,
+            "status_label": "資料暫缺", "status_color": "#94a3b8", "action_hint": "無法取得 00981A 60分K資料"
+        }
+
+    if rsi60 > 53.0:
+        status_label, status_color = "🔥 滿倉順勢區 (>53)", "#ef4444"
+        action_hint = "60分K站上53，順勢持有至跌破45"
+    elif rsi60 < 36.0:
+        status_label, status_color = "⚡ 半倉搶短區 (<36)", "#fbbf24"
+        action_hint = "觸發極端超賣！可50%搶短，彈至45或滿5天出"
+    elif rsi60 < 45.0:
+        status_label, status_color = "🛡️ 空手觀望區 (<45)", "#22c55e"
+        action_hint = f"低於45退場線，空手避險（距買點53差 {53.0 - rsi60:.1f} ｜ 距搶短36差 {rsi60 - 36.0:.1f}）"
+    else:
+        status_label, status_color = "⏸️ 緩衝觀察區 (45~53)", "#94a3b8"
+        action_hint = f"維持原部位不動（突破53買進／跌破45出清）"
+
+    # Gauge bar position mapped from RSI 25..75 -> 0..100%
+    pct_pos = max(0.0, min(100.0, (rsi60 - 25.0) / 50.0 * 100.0))
+    return {
+        "available": True,
+        "price": round(price, 2),
+        "rsi60": round(rsi60, 2),
+        "pct_pos": round(pct_pos, 1),
+        "status_label": status_label,
+        "status_color": status_color,
+        "action_hint": action_hint,
+    }
+
+
 def analyze_market(mkt_daily: pd.DataFrame, mkt_60m: pd.DataFrame) -> Dict:
     mkt_weekly = resample_ohlcv(mkt_daily, "W-FRI")
     # 使用月初索引 'MS'，確保當月所有週線透過 ffill 精準對齊「本月轉折（前兩月＋本月高低中值）」
@@ -732,6 +775,7 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
     pivot_diff_pct = (pivot_diff / market["curr_pivot"] * 100.0) if market["curr_pivot"] else 0.0
     diff_cls = "up" if pivot_diff >= 0 else "down"
     diff_sign = "+" if pivot_diff >= 0 else ""
+    etf = market.get("etf_00981a", {"available": False, "price": 0.0, "rsi60": 50.0, "pct_pos": 50.0, "status_label": "未啟用", "status_color": "#94a3b8", "action_hint": ""})
 
     demo_banner = (
         '<div class="demo-banner">DEMO 模擬資料預覽 — 請執行 <code>python commander_dashboard.py</code> 抓取真實台股</div>'
@@ -921,6 +965,40 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
       font-size: 11.5px;
       color: #cbd5e1;
     }}
+
+    /* 00981A Dedicated Strategy Card */
+    .etf-card {{
+      background: linear-gradient(135deg, #172338 0%, #111a2e 100%);
+      border: 1px solid var(--card-border);
+      border-left: 4px solid {etf['status_color']};
+      border-radius: 14px;
+      padding: 13px 16px;
+      margin-bottom: 16px;
+      display: grid;
+      grid-template-columns: 1.15fr 1.25fr 1.2fr;
+      gap: 14px;
+      align-items: center;
+    }}
+    .etf-head {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+    .etf-title {{ font-size: 14.5px; font-weight: 800; }}
+    .etf-price {{ font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }}
+    .etf-badge {{
+      display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
+      border: 1px solid {etf['status_color']}; color: {etf['status_color']}; background: rgba(255,255,255,0.05);
+    }}
+    .etf-gauge-wrap {{ width: 100%; }}
+    .etf-gauge-top {{ display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-bottom: 5px; }}
+    .etf-gauge-track {{
+      position: relative; height: 10px; border-radius: 999px;
+      background: linear-gradient(90deg, #fbbf24 0%, #fbbf24 22%, #22c55e 22%, #22c55e 40%, #64748b 40%, #64748b 56%, #ef4444 56%, #ef4444 100%);
+    }}
+    .etf-gauge-dot {{
+      position: absolute; top: 50%; transform: translate(-50%, -50%);
+      width: 14px; height: 14px; border-radius: 50%; background: #fff;
+      border: 2.5px solid #0f172a; box-shadow: 0 0 8px rgba(255,255,255,0.8);
+    }}
+    .etf-gauge-ticks {{ display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); margin-top: 4px; }}
+    .etf-hint {{ font-size: 12.5px; color: #e2e8f0; line-height: 1.45; }}
 
     /* Charts Section */
     .section-head {{
@@ -1285,6 +1363,7 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
     /* Responsive Breakpoints (iPhone & Mobile) */
     @media (max-width: 1024px) {{
       .hero-card {{ grid-template-columns: 1fr; }}
+      .etf-card {{ grid-template-columns: 1fr; gap: 10px; }}
       .bento-grid {{ grid-template-columns: repeat(2, 1fr); }}
       .charts-grid {{ grid-template-columns: 1fr; }}
     }}
@@ -1376,6 +1455,28 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
         <div class="bento-val" style="color: {'var(--up)' if (strong_cnt + mod_pool_cnt) > 0 else 'var(--muted)'};">原版 {strong_cnt} ｜ 改版 {mod_pool_cnt} 檔</div>
         <div class="bento-sub">甜蜜買點(53~57)：{mod_sweet_cnt} 檔</div>
       </div>
+    </section>
+
+    <section class="etf-card" id="sec-00981a">
+      <div>
+        <div class="etf-head">
+          <span class="etf-title">🎯 00981A 專屬監控</span>
+          <span class="etf-badge">{etf['status_label']}</span>
+        </div>
+        <div class="etf-price">NT$ {etf['price']:.2f} <span style="font-size:12px;color:var(--muted);font-weight:500;">｜ 60分K RSI(60)：<strong style="color:#f8fafc;">{etf['rsi60']}</strong></span></div>
+      </div>
+      <div class="etf-gauge-wrap">
+        <div class="etf-gauge-top">
+          <span>搶短 &lt;36</span>
+          <span>空手 &lt;45</span>
+          <span>順勢 &gt;53</span>
+        </div>
+        <div class="etf-gauge-track">
+          <div class="etf-gauge-dot" style="left: {etf['pct_pos']}%;"></div>
+        </div>
+        <div class="etf-gauge-ticks"><span>25</span><span>36</span><span>45</span><span>53</span><span>75</span></div>
+      </div>
+      <div class="etf-hint">{etf['action_hint']}</div>
     </section>
 
     <section id="sec-charts">
@@ -1906,6 +2007,7 @@ def run_once(out_html: str, out_csv_dir: str, watchlist_path: str, demo: bool = 
     watchlist = load_watchlist(watchlist_path, demo=demo)
     mkt_daily, mkt_60m, stock_data = fetch_market_and_stocks(watchlist, demo=demo)
     market_info = analyze_market(mkt_daily, mkt_60m)
+    market_info['etf_00981a'] = analyze_00981a(demo=demo)
     stocks_df = screen_stocks(watchlist, stock_data)
 
     build_html_dashboard(market_info, stocks_df, out_html=out_html, demo=demo)

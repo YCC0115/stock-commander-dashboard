@@ -722,7 +722,7 @@ def screen_stocks(watchlist: List[Tuple[str, str, str, float]], stock_data: Dict
 # 產出單檔互動式自動更新 HTML 儀表板
 # ==============================================================================
 def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, demo: bool = False):
-    now_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    now_str = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
     stocks_records = stocks_df.to_dict(orient="records") if not stocks_df.empty else []
     strong_cnt = int((stocks_df["DNA分數"] >= 4).sum()) if not stocks_df.empty else 0
     mod_pool_cnt = int(stocks_df["in_mod_pool"].sum()) if not stocks_df.empty else 0
@@ -1191,6 +1191,97 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
     .bottom-nav a.active {{ color: var(--blue); }}
     .bottom-nav .ico {{ font-size: 17px; line-height: 1; }}
 
+    /* One-Click Live Refresh Button & Token Modal */
+    .top-actions {{
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }}
+    .refresh-btn {{
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1px solid #3b82f6;
+      background: rgba(37, 99, 235, 0.22);
+      color: #dbeafe;
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s;
+    }}
+    .refresh-btn:hover {{ background: #2563eb; color: #fff; }}
+    .refresh-btn:disabled {{ opacity: 0.72; cursor: wait; }}
+    .token-cfg-btn {{
+      border: 1px solid var(--card-border);
+      background: rgba(255,255,255,0.05);
+      color: var(--muted);
+      border-radius: 999px;
+      padding: 5px 8px;
+      font-size: 12px;
+      cursor: pointer;
+    }}
+    .modal-backdrop {{
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(2, 6, 23, 0.78);
+      backdrop-filter: blur(6px);
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }}
+    .modal-backdrop.open {{ display: flex; }}
+    .modal-box {{
+      width: 100%;
+      max-width: 420px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 18px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+    }}
+    .modal-title {{ font-size: 16px; font-weight: 700; margin: 0 0 8px; }}
+    .modal-desc {{ font-size: 12.5px; color: #cbd5e1; margin: 0 0 12px; line-height: 1.55; }}
+    .modal-input {{
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--card-border);
+      color: var(--text);
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      margin-bottom: 12px;
+    }}
+    .modal-actions {{
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      flex-wrap: wrap;
+    }}
+    .toast-bar {{
+      display: none;
+      position: fixed;
+      left: 50%;
+      bottom: calc(82px + var(--safe-bottom));
+      transform: translateX(-50%);
+      z-index: 90;
+      background: rgba(15, 23, 42, 0.96);
+      border: 1px solid #3b82f6;
+      color: #f8fafc;
+      padding: 9px 16px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+      max-width: 92vw;
+      text-align: center;
+    }}
+
     /* Responsive Breakpoints (iPhone & Mobile) */
     @media (max-width: 1024px) {{
       .hero-card {{ grid-template-columns: 1fr; }}
@@ -1228,7 +1319,11 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
         <h1 class="brand-title">股市司令・台股儀表板</h1>
         <div class="brand-sub">資料 {market['last_date']} ｜ 更新 {now_str}</div>
       </div>
-      <div class="regime-pill">{market['iron_score']:+d} 分・{market['regime_label']}</div>
+      <div class="top-actions">
+        <button id="refresh-now-btn" class="refresh-btn" title="立即觸發 GitHub Actions 抓取最新即時數據">🔄 更新</button>
+        <button id="token-cfg-btn" class="token-cfg-btn" title="設定或清除本機 GitHub Token">⚙</button>
+        <div class="regime-pill">{market['iron_score']:+d} 分・{market['regime_label']}</div>
+      </div>
     </div>
   </header>
 
@@ -1383,6 +1478,23 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
     <a href="#sec-charts"><span class="ico">📈</span><span>技術圖表</span></a>
     <a href="#sec-stocks"><span class="ico">🔥</span><span>強勢股</span></a>
   </nav>
+
+  <div class="modal-backdrop" id="token-modal">
+    <div class="modal-box">
+      <h3 class="modal-title">設定本機 GitHub 更新金鑰</h3>
+      <p class="modal-desc">
+        為了防止訪客亂按消耗額度，一鍵更新金鑰只會儲存在<strong>你目前這台手機／電腦的瀏覽器本機</strong>，不會寫入公開網頁。<br>
+        請到 GitHub 建立 Fine-grained Token，只勾選 <code>stock-commander-dashboard</code> 的 <strong>Actions: Read and write</strong> 權限後貼上：
+      </p>
+      <input type="password" id="gh-token-input" class="modal-input" placeholder="貼上 github_pat_... 或 ghp_..." autocomplete="off" />
+      <div class="modal-actions">
+        <button class="filter-btn" id="token-clear-btn">清除金鑰</button>
+        <button class="filter-btn" id="token-cancel-btn">取消</button>
+        <button class="filter-btn active" id="token-save-btn">儲存並立即更新</button>
+      </div>
+    </div>
+  </div>
+  <div class="toast-bar" id="toast-bar"></div>
 
   <script>
     const MARKET = {json.dumps(market, ensure_ascii=False)};
@@ -1637,6 +1749,147 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
     document.getElementById("load-more-btn").addEventListener("click", () => {{
       renderLimit += 80;
       renderStocks();
+    }});
+
+    // =========================================================================
+    // 網頁一鍵觸發 GitHub Actions 抓取最新台股數據並自動重整
+    // =========================================================================
+    const GH_OWNER = "YCC0115";
+    const GH_REPO = "stock-commander-dashboard";
+    const GH_WORKFLOW = "update_dashboard.yml";
+    const GH_BRANCH = "main";
+    const TOKEN_KEY = "commander_gh_token";
+
+    const refreshBtn = document.getElementById("refresh-now-btn");
+    const tokenCfgBtn = document.getElementById("token-cfg-btn");
+    const tokenModal = document.getElementById("token-modal");
+    const tokenInput = document.getElementById("gh-token-input");
+    const toastBar = document.getElementById("toast-bar");
+
+    function showToast(msg, autoHideMs = 4500) {{
+      toastBar.textContent = msg;
+      toastBar.style.display = "block";
+      if (autoHideMs > 0) {{
+        clearTimeout(window.__toastTimer);
+        window.__toastTimer = setTimeout(() => {{ toastBar.style.display = "none"; }}, autoHideMs);
+      }}
+    }}
+
+    function openTokenModal() {{
+      tokenInput.value = localStorage.getItem(TOKEN_KEY) || "";
+      tokenModal.classList.add("open");
+      setTimeout(() => tokenInput.focus(), 50);
+    }}
+
+    function closeTokenModal() {{
+      tokenModal.classList.remove("open");
+    }}
+
+    async function triggerLiveUpdate(token) {{
+      const startTs = Date.now();
+      refreshBtn.disabled = true;
+      refreshBtn.textContent = "⏳ 觸發中...";
+      showToast("正在送出更新指令至 GitHub Actions...", 0);
+
+      try {{
+        const dispatchUrl = `https://api.github.com/repos/${{GH_OWNER}}/${{GH_REPO}}/actions/workflows/${{GH_WORKFLOW}}/dispatches`;
+        const resp = await fetch(dispatchUrl, {{
+          method: "POST",
+          headers: {{
+            "Accept": "application/vnd.github+json",
+            "Authorization": "Bearer " + token,
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json"
+          }},
+          body: JSON.stringify({{ ref: GH_BRANCH }})
+        }});
+
+        if (resp.status === 401 || resp.status === 403) {{
+          refreshBtn.disabled = false;
+          refreshBtn.textContent = "🔄 更新";
+          showToast("金鑰無效或缺少 Actions: Read and write 權限，請重新設定", 5000);
+          openTokenModal();
+          return;
+        }}
+        if (!resp.ok) {{
+          throw new Error("HTTP " + resp.status);
+        }}
+
+        showToast("已開始抓取全市場 650+ 檔最新行情，約需 1 分鐘...", 0);
+        const runsUrl = `https://api.github.com/repos/${{GH_OWNER}}/${{GH_REPO}}/actions/workflows/${{GH_WORKFLOW}}/runs?per_page=3`;
+        let timerId = setInterval(() => {{
+          const sec = Math.floor((Date.now() - startTs) / 1000);
+          const mm = String(Math.floor(sec / 60)).padStart(2, "0");
+          const ss = String(sec % 60).padStart(2, "0");
+          refreshBtn.textContent = `⏳ ${{mm}}:${{ss}}`;
+        }}, 1000);
+
+        let completed = false;
+        for (let i = 0; i < 42; i++) {{
+          await new Promise(r => setTimeout(r, 5000));
+          const r2 = await fetch(runsUrl + "&_=" + Date.now(), {{
+            headers: {{ "Accept": "application/vnd.github+json", "Authorization": "Bearer " + token }}
+          }});
+          if (!r2.ok) continue;
+          const j = await r2.json();
+          const runs = j.workflow_runs || [];
+          const hit = runs.find(x => new Date(x.created_at).getTime() >= startTs - 15000);
+          if (hit) {{
+            if (hit.status === "completed") {{
+              clearInterval(timerId);
+              if (hit.conclusion === "success") {{
+                refreshBtn.textContent = "🚀 部署中...";
+                showToast("資料抓取完成！等待 GitHub Pages 發布（約 20 秒後自動重整）...", 0);
+                await new Promise(r => setTimeout(r, 20000));
+                window.location.href = window.location.pathname + "?t=" + Date.now();
+                return;
+              }} else {{
+                throw new Error("執行結果：" + hit.conclusion);
+              }}
+            }} else {{
+              showToast(`GitHub 正在抓取最新行情（狀態：${{hit.status}}）...`, 0);
+            }}
+          }}
+        }}
+        clearInterval(timerId);
+        if (!completed) {{
+          refreshBtn.disabled = false;
+          refreshBtn.textContent = "🔄 更新";
+          showToast("背景仍在執行中，請稍候 30 秒後手動重新整理頁面", 6000);
+        }}
+      }} catch (err) {{
+        refreshBtn.disabled = false;
+        refreshBtn.textContent = "🔄 更新";
+        showToast("觸發失敗：" + err.message, 6000);
+      }}
+    }}
+
+    refreshBtn.addEventListener("click", () => {{
+      const token = (localStorage.getItem(TOKEN_KEY) || "").trim();
+      if (!token) {{
+        openTokenModal();
+      }} else {{
+        triggerLiveUpdate(token);
+      }}
+    }});
+
+    tokenCfgBtn.addEventListener("click", openTokenModal);
+    document.getElementById("token-cancel-btn").addEventListener("click", closeTokenModal);
+    document.getElementById("token-clear-btn").addEventListener("click", () => {{
+      localStorage.removeItem(TOKEN_KEY);
+      tokenInput.value = "";
+      closeTokenModal();
+      showToast("已清除本機金鑰");
+    }});
+    document.getElementById("token-save-btn").addEventListener("click", () => {{
+      const val = tokenInput.value.trim();
+      if (!val) {{
+        showToast("請先貼上 GitHub Token");
+        return;
+      }}
+      localStorage.setItem(TOKEN_KEY, val);
+      closeTokenModal();
+      triggerLiveUpdate(val);
     }});
 
     renderStocks();

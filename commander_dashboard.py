@@ -473,45 +473,74 @@ def fetch_market_and_stocks(watchlist: List[Tuple[str, str, str, float]], demo: 
 # ==============================================================================
 # 大盤儀表板與強勢股掃描核心分析
 # ==============================================================================
-def analyze_00981a(demo: bool = False) -> Dict:
-    """專為 00981A (主動統一台股增長) 計算 60 分 K RSI(60) 寬緩衝雙軌策略訊號"""
+def analyze_00981a(demo: bool = False, mkt_above_pivot: bool = True) -> Dict:
+    """專為 00981A (主動統一台股增長) ＋ 00631L (元大台灣50正2) 計算 60 分 K RSI(60) 寬緩衝雙軌與正二動態配置"""
     try:
         if demo:
             df60 = generate_demo_60m(seed=981, base_price=20.0, n_bars=220)
-            price = float(df60["Close"].iloc[-1])
-            rsi60 = float(calc_rsi(df60["Close"], 60).iloc[-1])
         else:
             df60 = fetch_yahoo_chart("00981A.TW", range_str="60d", interval="60m")
-            price = float(df60["Close"].iloc[-1])
-            rsi60 = float(calc_rsi(df60["Close"], 60).iloc[-1])
+        price = float(df60["Close"].iloc[-1])
+        rsi60 = float(calc_rsi(df60["Close"], 60).iloc[-1])
     except Exception:
         return {
             "available": False, "price": 0.0, "rsi60": 50.0, "pct_pos": 50.0,
-            "status_label": "資料暫缺", "status_color": "#94a3b8", "action_hint": "無法取得 00981A 60分K資料"
+            "l_price": 0.0, "l_rsi60": 50.0, "l_available": False,
+            "status_label": "資料暫缺", "status_color": "#94a3b8",
+            "alloc_text": "建議配置：暫無資料",
+            "action_hint": "無法取得 00981A 60分K資料"
         }
 
+    # 同步抓取 00631L (正二) 60 分 K 作為對照
+    l_available, l_price, l_rsi60 = False, 0.0, 50.0
+    try:
+        if demo:
+            df60_l = generate_demo_60m(seed=631, base_price=22.0, n_bars=220)
+        else:
+            df60_l = fetch_yahoo_chart("00631L.TW", range_str="60d", interval="60m")
+        l_price = float(df60_l["Close"].iloc[-1])
+        l_rsi60 = float(calc_rsi(df60_l["Close"], 60).iloc[-1])
+        l_available = True
+    except Exception:
+        pass
+
     if rsi60 > 53.0:
-        status_label, status_color = "🔥 滿倉順勢區 (>53)", "#ef4444"
-        action_hint = "60分K站上53，順勢持有至跌破45"
+        if mkt_above_pivot:
+            status_label, status_color = "🔥 多頭順勢＋正二加速 (>53)", "#ef4444"
+            alloc_text = "建議配置：00981A 70% ＋ 正二 30%（積極 50% / 50%）"
+            action_hint = "大盤站上轉折線＋60K站上53，順勢持有至RSI<45；若大盤先跌破轉折線，先把正二換回00981A"
+        else:
+            status_label, status_color = "🔥 空頭反彈順勢 (>53｜不開槓桿)", "#f97316"
+            alloc_text = "建議配置：00981A 100% ＋ 正二 0%（破轉折禁開槓桿）"
+            action_hint = "60K站上53但大盤仍在轉折線下，先只做00981A、正二保持0%，跌破45全數清倉"
     elif rsi60 < 36.0:
-        status_label, status_color = "⚡ 半倉搶短區 (<36)", "#fbbf24"
-        action_hint = "觸發極端超賣！可50%搶短，彈至45或滿5天出"
+        status_label, status_color = "⚡ 破底翻搶短區 (<36)", "#fbbf24"
+        alloc_text = "建議配置：00981A 0% ＋ 正二 35% ＋ 現金 65%"
+        action_hint = "觸發極端超賣！改用30%~35%正二搶短，反彈至RSI≥45或滿5交易日即全數出場"
     elif rsi60 < 45.0:
         status_label, status_color = "🛡️ 空手觀望區 (<45)", "#22c55e"
-        action_hint = f"低於45退場線，空手避險（距買點53差 {53.0 - rsi60:.1f} ｜ 距搶短36差 {rsi60 - 36.0:.1f}）"
+        alloc_text = "建議配置：00981A 0% ＋ 正二 0% ＋ 現金 100%"
+        action_hint = f"低於45退場線全現金避險（距買點53差 {53.0 - rsi60:.1f} ｜ 距正二搶短36差 {rsi60 - 36.0:.1f}）"
     else:
         status_label, status_color = "⏸️ 緩衝觀察區 (45~53)", "#94a3b8"
-        action_hint = f"維持原部位不動（突破53買進／跌破45出清）"
+        if mkt_above_pivot:
+            alloc_text = "建議配置：維持原部位（空手不進場；多頭續抱 70/30 或 50/50）"
+        else:
+            alloc_text = "建議配置：維持原部位（大盤破轉折，若原本有正二先換回 00981A）"
+        action_hint = "突破53進場順勢／跌破45全數清倉"
 
-    # Gauge bar position mapped from RSI 25..75 -> 0..100%
     pct_pos = max(0.0, min(100.0, (rsi60 - 25.0) / 50.0 * 100.0))
     return {
         "available": True,
         "price": round(price, 2),
         "rsi60": round(rsi60, 2),
         "pct_pos": round(pct_pos, 1),
+        "l_available": l_available,
+        "l_price": round(l_price, 2),
+        "l_rsi60": round(l_rsi60, 2),
         "status_label": status_label,
         "status_color": status_color,
+        "alloc_text": alloc_text,
         "action_hint": action_hint,
     }
 
@@ -775,7 +804,8 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
     pivot_diff_pct = (pivot_diff / market["curr_pivot"] * 100.0) if market["curr_pivot"] else 0.0
     diff_cls = "up" if pivot_diff >= 0 else "down"
     diff_sign = "+" if pivot_diff >= 0 else ""
-    etf = market.get("etf_00981a", {"available": False, "price": 0.0, "rsi60": 50.0, "pct_pos": 50.0, "status_label": "未啟用", "status_color": "#94a3b8", "action_hint": ""})
+    etf = market.get("etf_00981a", {"available": False, "price": 0.0, "rsi60": 50.0, "pct_pos": 50.0, "l_available": False, "l_price": 0.0, "l_rsi60": 50.0, "status_label": "未啟用", "status_color": "#94a3b8", "alloc_text": "", "action_hint": ""})
+    etf_l_str = f" ｜ 正二(00631L)：NT$ {etf['l_price']:.2f} (RSI {etf['l_rsi60']})" if etf.get("l_available") else ""
 
     demo_banner = (
         '<div class="demo-banner">DEMO 模擬資料預覽 — 請執行 <code>python commander_dashboard.py</code> 抓取真實台股</div>'
@@ -1460,14 +1490,15 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
     <section class="etf-card" id="sec-00981a">
       <div>
         <div class="etf-head">
-          <span class="etf-title">🎯 00981A 專屬監控</span>
+          <span class="etf-title">🎯 00981A ＋ 正二(00631L) 策略監控</span>
           <span class="etf-badge">{etf['status_label']}</span>
         </div>
-        <div class="etf-price">NT$ {etf['price']:.2f} <span style="font-size:12px;color:var(--muted);font-weight:500;">｜ 60分K RSI(60)：<strong style="color:#f8fafc;">{etf['rsi60']}</strong></span></div>
+        <div class="etf-price">00981A：NT$ {etf['price']:.2f} <span style="font-size:12px;color:var(--muted);font-weight:500;">(60K RSI <strong style="color:#f8fafc;">{etf['rsi60']}</strong>){etf_l_str}</span></div>
+        <div style="margin-top:6px; display:inline-block; padding:4px 10px; border-radius:8px; background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.38); color:#e0f2fe; font-size:12.5px; font-weight:700;">{etf.get('alloc_text', '')}</div>
       </div>
       <div class="etf-gauge-wrap">
         <div class="etf-gauge-top">
-          <span>搶短 &lt;36</span>
+          <span>正二搶短 &lt;36</span>
           <span>空手 &lt;45</span>
           <span>順勢 &gt;53</span>
         </div>
@@ -1533,6 +1564,7 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
           <input type="text" id="search-input" class="search-box" placeholder="搜尋代號、名稱或族群..." />
           <select id="mobile-sort" class="sort-select" aria-label="排序方式">
             <option value="改版分數">排序：改版評分</option>
+            <option value="距防守價%">排序：貼近防守價(乖離%)</option>
             <option value="DNA分數">排序：原版DNA</option>
             <option value="日漲跌%">排序：日漲跌%</option>
             <option value="卦三_月RSI">排序：卦三 月RSI</option>
@@ -1555,7 +1587,7 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
               <th data-key="DNA分數">DNA分數</th>
               <th data-key="訊號分類">原版訊號</th>
               <th data-key="改版分數">改版訊號</th>
-              <th data-key="卦四_階梯防守價">卦4防守價(乖離)</th>
+              <th data-key="距防守價%">卦4防守價(乖離)</th>
               <th data-key="日RSI60">日/60分 RSI60</th>
               <th data-key="卦四_月W%R">月W%R</th>
               <th data-key="卦三_月RSI">月RSI(4/6)</th>
@@ -1822,7 +1854,7 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
 
     document.getElementById("mobile-sort").addEventListener("change", e => {{
       currentSortKey = e.target.value;
-      sortAsc = (currentSortKey === "卦四_月W%R");
+      sortAsc = (currentSortKey === "卦四_月W%R" || currentSortKey === "距防守價%");
       renderStocks();
     }});
 
@@ -2007,7 +2039,7 @@ def run_once(out_html: str, out_csv_dir: str, watchlist_path: str, demo: bool = 
     watchlist = load_watchlist(watchlist_path, demo=demo)
     mkt_daily, mkt_60m, stock_data = fetch_market_and_stocks(watchlist, demo=demo)
     market_info = analyze_market(mkt_daily, mkt_60m)
-    market_info['etf_00981a'] = analyze_00981a(demo=demo)
+    market_info['etf_00981a'] = analyze_00981a(demo=demo, mkt_above_pivot=(market_info['last_close'] >= market_info['curr_pivot']))
     stocks_df = screen_stocks(watchlist, stock_data)
 
     build_html_dashboard(market_info, stocks_df, out_html=out_html, demo=demo)

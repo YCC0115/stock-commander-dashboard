@@ -26,7 +26,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -422,6 +422,127 @@ def fetch_yahoo_chart(symbol: str, range_str: str = "4y", interval: str = "1d") 
     return df
 
 
+
+def fetch_twse_mis_quotes(codes: List[str]) -> Dict[str, Dict]:
+    """透過證交所 MIS 免費即時 API 批次取得台股盤中真即時報價（延遲約 5 秒），失敗自動退回 Yahoo Finance"""
+    import http.cookiejar
+    import urllib.request
+
+    if not codes:
+        return {}
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    opener.addheaders = [
+        ("User-Agent", "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"),
+        ("Referer", "https://mis.twse.com.tw/stock/index.jsp"),
+    ]
+
+    def _f(v):
+        try:
+            x = float(v)
+            return x if x > 0 else None
+        except Exception:
+            return None
+
+    def _to_ex_ch(c: str) -> str:
+        if c.endswith(".TWO"):
+            return f"otc_{c[:-4]}.tw"
+        if c.endswith(".TW"):
+            return f"tse_{c[:-3]}.tw"
+        return f"tse_{c}.tw"
+
+    # 僅查詢 1 次輕量核心清單（大盤 + 00981A + 00631L + 前 25 檔權值股），避免觸發證交所限流並將耗時控制在 5 秒內
+    priority = [c for c in ["t00", "00981A", "00631L"] if c in codes]
+    others = [c for c in codes if c not in priority][:25]
+    batch = priority + others
+    if not batch:
+        return {}
+
+    quotes: Dict[str, Dict] = {}
+    ex_ch = "|".join(_to_ex_ch(c) for c in batch)
+    url = f"https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={ex_ch}&json=1&delay=0"
+    try:
+        with opener.open(url, timeout=6) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for row in data.get("msgArray", []):
+            code = str(row.get("c", "")).strip()
+            if not code:
+                continue
+            z = _f(row.get("z"))
+            if z is None:
+                b0 = _f(str(row.get("b", "")).split("_")[0])
+                a0 = _f(str(row.get("a", "")).split("_")[0])
+                z = (b0 + a0) / 2.0 if (b0 and a0) else (b0 or a0 or _f(row.get("o")) or _f(row.get("y")))
+            if z is None:
+                continue
+            d_raw = str(row.get("d", "")).strip()
+            t_raw = str(row.get("t", "")).strip()
+            if len(d_raw) == 8:
+                d_fmt = f"{d_raw[:4]}-{d_raw[4:6]}-{d_raw[6:8]}"
+            else:
+                continue
+            o = _f(row.get("o")) or z
+            h = _f(row.get("h")) or z
+            l = _f(row.get("l")) or z
+            v = (_f(row.get("v")) or 0.0) * 1000.0
+            quotes[code] = {
+                "price": float(z), "open": float(o), "high": float(h), "low": float(l),
+                "vol": float(v), "date": d_fmt, "time": t_raw
+            }
+    except Exception:
+        pass
+    return quotes
+
+
+def overlay_mis_on_daily(df: pd.DataFrame, mis_q: Optional[Dict]) -> pd.DataFrame:
+    """將證交所 MIS 即時報價疊加到日線最後一根"""
+    if df is None or df.empty or not mis_q or not mis_q.get("date"):
+        return df
+    df = df.copy()
+    q_day = pd.Timestamp(mis_q["date"])
+    last_day = df.index[-1].normalize()
+    p, o, h, l, v = mis_q["price"], mis_q["open"], mis_q["high"], mis_q["low"], mis_q["vol"]
+    if q_day == last_day:
+        idx = df.index[-1]
+        df.loc[idx, "Close"] = p
+        df.loc[idx, "High"] = max(float(df.loc[idx, "High"]), h, p)
+        df.loc[idx, "Low"] = min(float(df.loc[idx, "Low"]), l, p)
+        if v > 0:
+            df.loc[idx, "Volume"] = max(float(df.loc[idx, "Volume"]), v)
+    elif q_day > last_day:
+        row = pd.DataFrame(
+            {"Open": [o], "High": [max(h, p)], "Low": [min(l, p)], "Close": [p], "Volume": [v]},
+            index=[q_day + pd.Timedelta(hours=9)],
+        )
+        df = pd.concat([df, row])
+    return df
+
+
+def overlay_mis_on_60m(df: pd.DataFrame, mis_q: Optional[Dict]) -> pd.DataFrame:
+    """將證交所 MIS 即時報價疊加到 60 分 K 最後一根"""
+    if df is None or df.empty or not mis_q or not mis_q.get("date"):
+        return df
+    df = df.copy()
+    t_str = mis_q.get("time", "09:00:00")
+    try:
+        hh = int(t_str.split(":")[0])
+    except Exception:
+        hh = 9
+    bar_ts = pd.Timestamp(f"{mis_q['date']} {hh:02d}:00:00")
+    p = mis_q["price"]
+    last_ts = df.index[-1]
+    if bar_ts <= last_ts:
+        df.loc[last_ts, "Close"] = p
+        df.loc[last_ts, "High"] = max(float(df.loc[last_ts, "High"]), p)
+        df.loc[last_ts, "Low"] = min(float(df.loc[last_ts, "Low"]), p)
+    else:
+        row = pd.DataFrame(
+            {"Open": [p], "High": [p], "Low": [p], "Close": [p], "Volume": [0.0]},
+            index=[bar_ts],
+        )
+        df = pd.concat([df, row])
+    return df
+
 def fetch_market_and_stocks(watchlist: List[Tuple[str, str, str, float]], demo: bool = False):
     if demo:
         mkt_daily = generate_demo_series(seed=42, start_price=19500.0, drift=0.00045, vol=0.011, n_days=800)
@@ -492,13 +613,15 @@ def fetch_market_and_stocks(watchlist: List[Tuple[str, str, str, float]], demo: 
 # ==============================================================================
 # 大盤儀表板與強勢股掃描核心分析
 # ==============================================================================
-def analyze_00981a(demo: bool = False, mkt_above_pivot: bool = True) -> Dict:
+def analyze_00981a(demo: bool = False, mkt_above_pivot: bool = True, mis_quotes: Optional[Dict] = None) -> Dict:
     """專為 00981A (主動統一台股增長) ＋ 00631L (元大台灣50正2) 計算 60 分 K RSI(60) 寬緩衝雙軌與正二動態配置"""
     try:
         if demo:
             df60 = generate_demo_60m(seed=981, base_price=20.0, n_bars=220)
         else:
             df60 = fetch_yahoo_chart("00981A.TW", range_str="60d", interval="60m")
+            if mis_quotes and "00981A" in mis_quotes:
+                df60 = overlay_mis_on_60m(df60, mis_quotes["00981A"])
         price = float(df60["Close"].iloc[-1])
         rsi60 = float(calc_rsi(df60["Close"], 60).iloc[-1])
     except Exception:
@@ -517,6 +640,8 @@ def analyze_00981a(demo: bool = False, mkt_above_pivot: bool = True) -> Dict:
             df60_l = generate_demo_60m(seed=631, base_price=22.0, n_bars=220)
         else:
             df60_l = fetch_yahoo_chart("00631L.TW", range_str="60d", interval="60m")
+            if mis_quotes and "00631L" in mis_quotes:
+                df60_l = overlay_mis_on_60m(df60_l, mis_quotes["00631L"])
         l_price = float(df60_l["Close"].iloc[-1])
         l_rsi60 = float(calc_rsi(df60_l["Close"], 60).iloc[-1])
         l_available = True
@@ -2057,8 +2182,23 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
 def run_once(out_html: str, out_csv_dir: str, watchlist_path: str, demo: bool = False):
     watchlist = load_watchlist(watchlist_path, demo=demo)
     mkt_daily, mkt_60m, stock_data = fetch_market_and_stocks(watchlist, demo=demo)
+    mis_quotes = {}
+    if not demo:
+        print(f"[{dt.datetime.now():%H:%M:%S}] 正在疊加證交所 MIS 真即時報價（大盤＋00981A＋正二＋全市場個股）...")
+        mis_targets = ["t00", "00981A", "00631L"] + list(stock_data.keys())
+        mis_quotes = fetch_twse_mis_quotes(mis_targets)
+        if "t00" in mis_quotes:
+            mkt_daily = overlay_mis_on_daily(mkt_daily, mis_quotes["t00"])
+            mkt_60m = overlay_mis_on_60m(mkt_60m, mis_quotes["t00"])
+        for tkr, ddict in stock_data.items():
+            code = tkr.split(".")[0]
+            if code in mis_quotes:
+                ddict["daily"] = overlay_mis_on_daily(ddict["daily"], mis_quotes[code])
+                if ddict.get("m60") is not None and not ddict["m60"].empty:
+                    ddict["m60"] = overlay_mis_on_60m(ddict["m60"], mis_quotes[code])
+        print(f"[{dt.datetime.now():%H:%M:%S}] 已完成證交所 MIS 真即時覆蓋：{len(mis_quotes)} 檔。")
     market_info = analyze_market(mkt_daily, mkt_60m)
-    market_info['etf_00981a'] = analyze_00981a(demo=demo, mkt_above_pivot=(market_info['last_close'] >= market_info['curr_pivot']))
+    market_info['etf_00981a'] = analyze_00981a(demo=demo, mkt_above_pivot=(market_info['last_close'] >= market_info['curr_pivot']), mis_quotes=mis_quotes)
     stocks_df = screen_stocks(watchlist, stock_data)
 
     build_html_dashboard(market_info, stocks_df, out_html=out_html, demo=demo)

@@ -400,6 +400,25 @@ def fetch_yahoo_chart(symbol: str, range_str: str = "4y", interval: str = "1d") 
     )
     df = df.dropna(subset=["Close"])
     df = df[~df.index.duplicated(keep="last")]
+    # 修補 Yahoo Finance 台股開盤前後偶發日線回傳 None（導致退回前兩天收盤）的問題：用 meta 最新報價補齊
+    if interval == "1d":
+        meta = res.get("meta", {})
+        rm_price = meta.get("regularMarketPrice")
+        rm_time = meta.get("regularMarketTime")
+        if rm_price is not None and rm_time:
+            rm_ts = pd.to_datetime(rm_time, unit="s", utc=True).tz_convert("Asia/Taipei").tz_localize(None)
+            rm_day = rm_ts.normalize()
+            last_day = df.index[-1].normalize() if not df.empty else pd.Timestamp("1970-01-01")
+            if rm_day > last_day:
+                rm_high = meta.get("regularMarketDayHigh") or rm_price
+                rm_low = meta.get("regularMarketDayLow") or rm_price
+                rm_vol = meta.get("regularMarketVolume") or 0
+                patch_row = pd.DataFrame(
+                    {"Open": [float(rm_price)], "High": [float(rm_high)], "Low": [float(rm_low)], "Close": [float(rm_price)], "Volume": [float(rm_vol)]},
+                    index=[rm_day + pd.Timedelta(hours=9)],
+                )
+                df = pd.concat([df, patch_row])
+                df = df[~df.index.duplicated(keep="last")].sort_index()
     return df
 
 

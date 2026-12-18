@@ -726,6 +726,9 @@ def analyze_market(mkt_daily: pd.DataFrame, mkt_60m: pd.DataFrame) -> Dict:
     dif, macd_sig = calc_macd(mkt_daily["Close"], CONFIG["MACD_FAST"], CONFIG["MACD_SLOW"], CONFIG["MACD_SIGNAL"])
     valid_dif = dif.dropna()
     curr_dif = float(valid_dif.iloc[-1])
+    prev_dif_5d = float(valid_dif.iloc[-6]) if len(valid_dif) >= 6 else curr_dif
+    dif_rising = curr_dif >= prev_dif_5d
+    dif_dir_label = "DIF 往上推 ↗（回檔找買點）" if dif_rising else "DIF 往下彎 ↘（高檔退潮防守）"
     dif_pct = float((valid_dif <= curr_dif).mean())
     if dif_pct >= CONFIG["MACD_TOP_PCT"]:
         macd_zone = f"⚠ 頂天警戒區（歷史前 {(1 - dif_pct) * 100:.0f}%）"
@@ -754,6 +757,8 @@ def analyze_market(mkt_daily: pd.DataFrame, mkt_60m: pd.DataFrame) -> Dict:
         "k_streak": k_streak,
         "drawdown_pct": round(drawdown_pct, 2),
         "curr_dif": round(curr_dif, 2),
+        "dif_rising": dif_rising,
+        "dif_dir_label": dif_dir_label,
         "dif_pct": round(dif_pct * 100, 1),
         "macd_zone": macd_zone,
         "curr_rsi60": round(curr_rsi60, 2),
@@ -985,6 +990,10 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
     }}
     * {{ box-sizing: border-box; -webkit-tap-highlight-color: transparent; }}
     html {{ scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }}
+    html, body {{
+      max-width: 100%;
+      overflow-x: hidden;
+    }}
     body {{
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
@@ -1155,7 +1164,13 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
     }}
     .etf-head {{ display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
     .etf-title {{ font-size: 14.5px; font-weight: 800; }}
-    .etf-price {{ font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }}
+    .etf-price {{ font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 4px; }}
+    .etf-quotes {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }}
+    .etf-qbox {{ background: rgba(11, 17, 32, 0.58); border: 1px solid rgba(51, 65, 85, 0.7); border-radius: 10px; padding: 8px 10px; min-width: 0; }}
+    .etf-qlbl {{ font-size: 11px; color: var(--muted); }}
+    .etf-qval {{ font-size: 16px; font-weight: 800; font-variant-numeric: tabular-nums; margin-top: 2px; }}
+    .etf-qrsi {{ font-size: 11.5px; color: #cbd5e1; margin-top: 1px; }}
+    .etf-alloc {{ display: block; width: 100%; margin-top: 8px; padding: 7px 10px; border-radius: 9px; background: rgba(56,189,248,0.13); border: 1px solid rgba(56,189,248,0.38); color: #e0f2fe; font-size: 12.5px; font-weight: 700; line-height: 1.45; }}
     .etf-badge {{
       display: inline-block; padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700;
       border: 1px solid {etf['status_color']}; color: {etf['status_color']}; background: rgba(255,255,255,0.05);
@@ -1535,31 +1550,52 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
     }}
 
     /* Responsive Breakpoints (iPhone & Mobile) */
+    .hero-card > *, .bento-card, .etf-card > *, .panel, .charts-grid > * {{ min-width: 0; }}
+    .hero-price-label {{ flex-wrap: wrap; row-gap: 2px; }}
     @media (max-width: 1024px) {{
       .hero-card {{ grid-template-columns: 1fr; }}
       .etf-card {{ grid-template-columns: 1fr; gap: 10px; }}
-      .bento-grid {{ grid-template-columns: repeat(2, 1fr); }}
+      .bento-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
       .charts-grid {{ grid-template-columns: 1fr; }}
     }}
     @media (max-width: 768px) {{
+      body {{ padding-bottom: calc(76px + var(--safe-bottom)); }}
+      .top-bar {{ padding: 8px 12px; }}
+      .top-bar-inner {{ flex-direction: column; align-items: stretch; gap: 8px; }}
+      .top-actions {{ width: 100%; justify-content: space-between; gap: 6px; }}
+      .top-actions .regime-pill {{ margin-left: auto; font-size: 11.5px; padding: 4px 9px; }}
+      .refresh-btn {{ padding: 5px 10px; font-size: 12px; }}
       .container {{ padding: 10px 12px 18px; }}
       .brand-title {{ font-size: 15.5px; }}
+      .brand-sub {{ font-size: 11px; }}
       .hero-card {{ padding: 14px; gap: 10px; }}
-      .hero-price {{ font-size: 30px; }}
-      .hero-pivots {{ grid-template-columns: repeat(3, 1fr); gap: 6px; }}
-      .pivot-box {{ padding: 8px 8px; }}
-      .pivot-box .val {{ font-size: 14px; }}
-      .bento-card {{ padding: 11px 12px; }}
-      .bento-val {{ font-size: 15px; }}
+      .hero-price {{ font-size: 28px; }}
+      .hero-pivots {{ grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }}
+      .pivot-box {{ padding: 7px 6px; }}
+      .pivot-box .lbl {{ font-size: 10px; }}
+      .pivot-box .val {{ font-size: 13.5px; }}
+      .bento-grid {{ gap: 8px; }}
+      .bento-card {{ padding: 10px 11px; }}
+      .bento-lbl {{ font-size: 11px; }}
+      .bento-val {{ font-size: 14px; line-height: 1.3; }}
+      .bento-sub {{ font-size: 11px; line-height: 1.35; }}
+      .etf-card {{ padding: 12px 13px; gap: 10px; }}
+      .etf-title {{ font-size: 14px; }}
+      .etf-qval {{ font-size: 15px; }}
+      .etf-alloc {{ font-size: 12px; }}
       .seg-control {{ display: flex; }}
       .chart-slot {{ display: none; }}
       .chart-slot.active {{ display: block; }}
+      #chart-market {{ height: 300px !important; }}
+      #chart-macd, #chart-rsi60 {{ height: 220px !important; }}
       .panel {{ padding: 12px; border-radius: 14px; }}
       .table-wrap {{ display: none; }}
       .stock-cards {{ display: flex; }}
-      .search-row {{ width: 100%; }}
-      input.search-box {{ flex: 1; min-width: 0; }}
-      select.sort-select {{ display: inline-block; }}
+      .search-row {{ display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; width: 100%; }}
+      input.search-box {{ grid-column: 1 / -1; width: 100%; }}
+      select.sort-select {{ display: block; width: 100%; min-width: 0; font-size: 12.5px; padding: 8px 8px; }}
+      #export-csv-btn {{ white-space: nowrap; padding: 8px 12px; }}
+      .s-metrics {{ grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }}
       .bottom-nav {{ display: flex; }}
     }}
   </style>
@@ -1622,7 +1658,7 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
       <div class="bento-card">
         <div class="bento-lbl">長週期 MACD (201/202/200)</div>
         <div class="bento-val">{market['macd_zone']}</div>
-        <div class="bento-sub">DIF {market['curr_dif']}（分位 {market['dif_pct']}%）</div>
+        <div class="bento-sub">{market.get('dif_dir_label', '')} ｜ DIF {market['curr_dif']}</div>
       </div>
       <div class="bento-card">
         <div class="bento-lbl">強勢股 ／ 網友改版池</div>
@@ -1637,8 +1673,19 @@ def build_html_dashboard(market: Dict, stocks_df: pd.DataFrame, out_html: str, d
           <span class="etf-title">🎯 00981A ＋ 正二(00631L) 策略監控</span>
           <span class="etf-badge">{etf['status_label']}</span>
         </div>
-        <div class="etf-price">00981A：NT$ {etf['price']:.2f} <span style="font-size:12px;color:var(--muted);font-weight:500;">(60K RSI <strong style="color:#f8fafc;">{etf['rsi60']}</strong>){etf_l_str}</span></div>
-        <div style="margin-top:6px; display:inline-block; padding:4px 10px; border-radius:8px; background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.38); color:#e0f2fe; font-size:12.5px; font-weight:700;">{etf.get('alloc_text', '')}</div>
+        <div class="etf-quotes">
+          <div class="etf-qbox">
+            <div class="etf-qlbl">00981A 主動台股增長</div>
+            <div class="etf-qval">NT$ {etf['price']:.2f}</div>
+            <div class="etf-qrsi">60K RSI(60)：<strong style="color:#f8fafc;">{etf['rsi60']}</strong></div>
+          </div>
+          <div class="etf-qbox">
+            <div class="etf-qlbl">00631L 元大台灣50正2</div>
+            <div class="etf-qval">NT$ {etf.get('l_price', 0.0):.2f}</div>
+            <div class="etf-qrsi">60K RSI(60)：<strong style="color:#f8fafc;">{etf.get('l_rsi60', 50.0)}</strong></div>
+          </div>
+        </div>
+        <div class="etf-alloc">{etf.get('alloc_text', '')}</div>
       </div>
       <div class="etf-gauge-wrap">
         <div class="etf-gauge-top">
